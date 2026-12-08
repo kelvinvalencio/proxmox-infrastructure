@@ -1,0 +1,96 @@
+---
+- name: Garage node ID (<pubkey>@<ts_ip>:3901)
+  ansible.builtin.command:
+    cmd: garage node id -q
+  register: garage_node_id
+  check_mode: false
+  changed_when: false
+
+- name: Connect garage nodes to each other
+  ansible.builtin.command:
+    cmd: "garage node connect {{ hostvars[item].garage_node_id.stdout }}"
+  loop: "{{ ansible_play_hosts }}"
+  run_once: true
+  delegate_to: "{{ garage_admin_node }}"
+  changed_when: false
+
+- name: Wait until all play hosts are visible to garage
+  ansible.builtin.command:
+    cmd: garage status
+  register: garage_status
+  check_mode: false
+  until: ansible_play_hosts | map('extract', hostvars, 'ts_ip') | reject('in', garage_status.stdout) | list | length == 0
+  retries: 12
+  delay: 5
+  run_once: true
+  delegate_to: "{{ garage_admin_node }}"
+  changed_when: false
+
+- name: Current garage layout
+  ansible.builtin.command:
+    cmd: garage layout show
+  register: garage_layout
+  check_mode: false
+  run_once: true
+  delegate_to: "{{ garage_admin_node }}"
+  changed_when: false
+
+- name: Initial garage layout
+  when: "'No nodes currently have a role' in garage_layout.stdout"
+  run_once: true
+  delegate_to: "{{ garage_admin_node }}"
+  block:
+    - name: Assign zone (= region) and capacity per node
+      ansible.builtin.command:
+        cmd: >-
+          garage layout assign {{ hostvars[item].garage_node_id.stdout.split('@')[0][:16] }}
+          -z {{ hostvars[item].region }} -c {{ garage_capacity }} -t {{ item }}
+      loop: "{{ ansible_play_hosts }}"
+      changed_when: true
+
+    - name: Apply garage layout
+      ansible.builtin.command:
+        cmd: garage layout apply --version 1
+      changed_when: true
+
+- name: Buckets and keys (one key per bucket)
+  run_once: true
+  delegate_to: "{{ garage_admin_node }}"
+  block:
+    - name: Bucket exists?
+      ansible.builtin.command:
+        cmd: "garage bucket info {{ item }}"
+      loop: "{{ garage_buckets }}"
+      register: garage_bucket_info
+      check_mode: false
+      failed_when: false
+      changed_when: false
+
+    - name: Create bucket
+      ansible.builtin.command:
+        cmd: "garage bucket create {{ item.item }}"
+      loop: "{{ garage_bucket_info.results }}"
+      when: item.rc != 0
+      changed_when: true
+
+    - name: Key exists?
+      ansible.builtin.command:
+        cmd: "garage key info {{ item }}"
+      loop: "{{ garage_buckets }}"
+      register: garage_key_info
+      check_mode: false
+      failed_when: false
+      changed_when: false
+
+    - name: Create key
+      ansible.builtin.command:
+        cmd: "garage key create {{ item.item }}"
+      loop: "{{ garage_key_info.results }}"
+      when: item.rc != 0
+      changed_when: true
+
+    - name: Grant key on bucket
+      ansible.builtin.command:
+        cmd: "garage bucket allow --read --write --owner {{ item }} --key {{ item }}"
+      loop: "{{ garage_buckets }}"
+      changed_when: false

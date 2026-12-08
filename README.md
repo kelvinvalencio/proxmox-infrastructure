@@ -30,8 +30,9 @@ inventory/
 
 | Role | Target OS | Description |
 |---|---|---|
-| `bootstrap_rocky` | Rocky Linux 9 | Common packages, security patching, kernel hardening, SELinux, SSH, timezone, Docker |
+| `bootstrap_rocky` | Rocky Linux 9 | Common packages, security patching, kernel hardening, SELinux, SSH, timezone, Docker (`docker_enabled`) |
 | `bootstrap_proxmox` | Proxmox VE (Debian) | Common packages, lid switch, beep suppression |
+| `bootstrap_k3s` | Rocky Linux 9 | HA k3s (3 × server, embedded etcd) + Garage S3, all over Tailscale |
 
 ---
 
@@ -61,6 +62,65 @@ Dry run (check mode):
 ```bash
 ansible-playbook site.yaml --check
 ```
+
+## k3s cluster (`bootstrap_k3s`)
+
+Hosts in the `k3s_cluster` group. Names must resolve from the workstation and nodes must share a
+tailnet; IPs are discovered at runtime. Not part of `site.yaml`.
+
+The inventory here is an example. Keep your real one (hosts, `group_vars/k3s_cluster/vars.yaml`,
+encrypted `vault.yaml`) outside this repo and pass it with `-i`; `group_vars` next to it are picked up.
+
+```bash
+# Secrets: start from the example, fill in (openssl rand -hex 32), encrypt
+cp inventory/group_vars/k3s_cluster/vault.yaml.example <inventory>/group_vars/k3s_cluster/vault.yaml
+ansible-vault encrypt <inventory>/group_vars/k3s_cluster/vault.yaml
+
+export ANSIBLE_VAULT_PASSWORD_FILE=<path/to/vault_pass>
+INV=<path/to/inventory>
+
+# Full run (idempotent: a re-run shows changed=0 and doubles as a drift check)
+ansible-playbook -i $INV playbooks/bootstrap-k3s.yaml
+
+# Preview: what would change, with diffs (the install-script download always shows "changed" here)
+ansible-playbook -i $INV playbooks/bootstrap-k3s.yaml --check --diff
+
+# One part only: prep | garage | k3s | kubeconfig
+ansible-playbook -i $INV playbooks/bootstrap-k3s.yaml --tags garage        # e.g. after adding to garage_buckets
+ansible-playbook -i $INV playbooks/bootstrap-k3s.yaml --tags k3s           # config change → rolling restart
+ansible-playbook -i $INV playbooks/bootstrap-k3s.yaml --tags k3s --limit k3s-node-02
+ansible-playbook -i $INV playbooks/bootstrap-k3s.yaml --tags kubeconfig    # refresh local kubeconfig
+
+ansible-vault view $INV/group_vars/k3s_cluster/vault.yaml
+ansible-vault edit $INV/group_vars/k3s_cluster/vault.yaml
+```
+
+- The run stops before changing anything if a secret is missing or still `CHANGE_ME`.
+- Servers join one at a time in **reverse inventory order**: list `k3s_init_node` last, `docker_legacy` hosts first.
+- `docker_legacy: true` hosts keep Docker; their containers are snapshotted before/after joining and the run fails on any difference.
+- The admin kubeconfig is written next to the inventory (`k3s_kubeconfig_dest`). Versions and tuning:
+  `roles/bootstrap_k3s/defaults/main.yaml`.
+
+## Kubernetes manifests (`kubernetes/`)
+
+```
+kubernetes/
+├── infrastructure/   # cluster-wide: traefik (k3s HelmChart), cloudflared (tunnel connectors)
+└── apps/             # workloads: podinfo
+```
+
+Examples with `example.com` hostnames. Applied with plain `kubectl` for now (Flux later), on any server node:
+
+```bash
+ssh root@k3s-node-03 kubectl apply -f - < kubernetes/apps/podinfo/podinfo.yaml
+ssh root@k3s-node-03 kubectl get pods -A -o wide
+
+# cloudflared tunnel token (not in git)
+ssh root@k3s-node-03 kubectl -n cloudflared create secret generic tunnel-token --from-file=token=/dev/stdin < token.txt
+```
+
+- Public hostnames are added per app on the Cloudflare tunnel (no wildcard), pointing at
+  `http://traefik.kube-system.svc.cluster.local:80`; the app's Ingress does the rest.
 
 ## Security hardening (Rocky)
 

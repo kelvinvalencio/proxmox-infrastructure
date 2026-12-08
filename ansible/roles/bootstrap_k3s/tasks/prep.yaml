@@ -1,0 +1,56 @@
+---
+- name: Resolver file for k3s (tailscale's resolv.conf has 'search ... localhost')
+  ansible.builtin.copy:
+    dest: /etc/k3s-resolv.conf
+    mode: '0644'
+    content: |
+      nameserver 1.1.1.1
+      nameserver 9.9.9.9
+
+- name: Clean nodes
+  when: not docker_legacy | bool
+  block:
+    - name: Stop docker (it owns iptables chains + FORWARD DROP we don't want under k8s)
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: stopped
+        enabled: false
+      loop: [docker.socket, docker.service, containerd.service]
+      failed_when: false
+
+    - name: Remove docker packages
+      ansible.builtin.dnf:
+        name: [docker-ce, docker-ce-cli, docker-ce-rootless-extras, docker-buildx-plugin,
+               docker-compose-plugin, containerd.io]
+        state: absent
+        autoremove: false
+      register: docker_removed
+
+    - name: Remove docker state and repo
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: [/var/lib/docker, /var/lib/containerd, /etc/docker, /etc/yum.repos.d/docker-ce.repo]
+
+    - name: Kernel modules for k8s
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/k8s.conf
+        mode: '0644'
+        content: "overlay\nbr_netfilter\n"
+
+    - name: Sysctls for k8s
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/90-k8s.conf
+        mode: '0644'
+        content: "{{ k3s_sysctls }}"
+
+    - name: Keep NetworkManager away from CNI interfaces
+      ansible.builtin.copy:
+        dest: /etc/NetworkManager/conf.d/k3s.conf
+        mode: '0644'
+        content: "[keyfile]\nunmanaged-devices=interface-name:cni0;interface-name:flannel*;interface-name:veth*\n"
+
+    - name: Reboot to flush docker's iptables/bridge and load modules+sysctls cleanly
+      ansible.builtin.reboot:
+        reboot_timeout: 600
+      when: docker_removed is changed

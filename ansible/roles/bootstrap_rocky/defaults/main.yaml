@@ -17,6 +17,7 @@ rocky_common_packages:
   - python3
   - python3-pip
 
+docker_enabled: true
 docker_compose_dest: /usr/local/bin/docker-compose
 
 security_auto_updates: true

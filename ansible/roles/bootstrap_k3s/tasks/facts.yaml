@@ -1,0 +1,33 @@
+---
+- name: Read tailscale IP
+  ansible.builtin.command:
+    cmd: tailscale ip -4
+  register: ts_ip_out
+  check_mode: false
+  changed_when: false
+
+- name: Read tailnet MagicDNS suffix
+  ansible.builtin.command:
+    cmd: tailscale status --json --peers=false
+  register: ts_status_out
+  check_mode: false
+  changed_when: false
+
+- name: Set node network facts
+  ansible.builtin.set_fact:
+    ts_ip: "{{ ts_ip_out.stdout_lines | first }}"
+    public_ip: "{{ ansible_default_ipv4.address }}"
+    tailnet_suffix: "{{ (ts_status_out.stdout | from_json).MagicDNSSuffix }}"
+
+- name: Read init node tailscale IP (works with --limit)
+  ansible.builtin.command:
+    cmd: tailscale ip -4
+  delegate_to: "{{ k3s_init_node }}"
+  run_once: true
+  register: init_ts_ip_out
+  check_mode: false
+  changed_when: false
+
+- name: Set init node IP fact
+  ansible.builtin.set_fact:
+    k3s_init_ts_ip: "{{ init_ts_ip_out.stdout_lines | first }}"

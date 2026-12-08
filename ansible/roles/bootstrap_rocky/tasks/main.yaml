@@ -20,4 +20,5 @@
 - ansible.builtin.import_tasks: system.yaml
 - ansible.builtin.import_tasks: sshd.yaml
 - ansible.builtin.import_tasks: docker.yaml
+  when: docker_enabled | bool
 - ansible.builtin.import_tasks: set-hostname.yaml
