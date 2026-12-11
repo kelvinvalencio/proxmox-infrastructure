@@ -1,0 +1,26 @@
+---
+- name: Bootstrap k3s cluster — host prep and Garage
+  hosts: k3s_cluster
+  become: true
+  roles:
+    - role: bootstrap_k3s
+
+- name: Bootstrap k3s cluster — servers, one at a time
+  hosts: k3s_cluster
+  become: true
+  serial: 1
+  order: reverse_inventory
+  tasks:
+    - ansible.builtin.import_role:
+        name: bootstrap_k3s
+        tasks_from: k3s.yaml
+      tags: [k3s]
+
+- name: Bootstrap k3s cluster — kubeconfig
+  hosts: k3s_cluster
+  become: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: bootstrap_k3s
+        tasks_from: kubeconfig.yaml
+      tags: [kubeconfig]

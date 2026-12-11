@@ -25,3 +25,19 @@ all:
           swap_size: 8G
           charging_limit_low: 50
           charging_limit_high: 80
+
+    k3s_cluster:
+      hosts:
+        k3s-node-01:
+          region: region-a
+          zone: region-a-1
+          docker_legacy: true
+          docker_enabled: true
+          docker_health_urls:
+            - http://127.0.0.1:8080/healthz
+        k3s-node-02:
+          region: region-b
+          zone: region-b-1
+        k3s-node-03:
+          region: region-a
+          zone: region-a-2

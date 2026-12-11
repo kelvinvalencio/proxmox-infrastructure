@@ -1,0 +1,163 @@
+---
+- name: Joiners need the init node's API up
+  ansible.builtin.wait_for:
+    host: "{{ k3s_init_ts_ip }}"
+    port: 6443
+    timeout: 30
+  when: inventory_hostname != k3s_init_node
+
+- name: Docker host joins only after all clean nodes are Ready
+  when: docker_legacy | bool
+  block:
+    - name: List Ready nodes
+      ansible.builtin.command:
+        cmd: >-
+          k3s kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}={.status.conditions[?(@.type=="Ready")].status} {end}'
+      delegate_to: "{{ k3s_init_node }}"
+      register: ready_nodes
+      check_mode: false
+      changed_when: false
+
+    - name: Assert clean nodes are Ready
+      ansible.builtin.assert:
+        that: (groups['k3s_cluster'] | reject('equalto', inventory_hostname)
+               | map('regex_replace', '$', '=True') | reject('in', ready_nodes.stdout.split()) | list) == []
+        fail_msg: "Join the clean nodes first; Ready: {{ ready_nodes.stdout }}"
+
+    - name: Docker health BEFORE
+      ansible.builtin.script:
+        cmd: "docker_health.sh {{ docker_health_urls | join(' ') }}"
+      register: docker_health_pre
+      check_mode: false
+      changed_when: false
+
+    - name: Kernel modules + sysctls (k3s sets these anyway; explicit = visible)
+      ansible.builtin.copy:
+        dest: "{{ item.dest }}"
+        content: "{{ item.content }}"
+        mode: '0644'
+      loop:
+        - {dest: /etc/modules-load.d/k8s.conf, content: "overlay\nbr_netfilter\n"}
+        - {dest: /etc/sysctl.d/90-k8s.conf, content: "{{ k3s_sysctls }}"}
+      loop_control:
+        label: "{{ item.dest }}"
+
+    - name: Load modules
+      ansible.builtin.command:
+        cmd: modprobe -a overlay br_netfilter
+      changed_when: false
+
+    - name: Apply only our sysctl file (not `sysctl --system`)
+      ansible.builtin.command:
+        cmd: sysctl -p /etc/sysctl.d/90-k8s.conf
+      changed_when: false
+
+    - name: NetworkManager ignores CNI ifaces (not veth* — docker's veths stay as they are)
+      ansible.builtin.copy:
+        dest: /etc/NetworkManager/conf.d/k3s.conf
+        mode: '0644'
+        content: "[keyfile]\nunmanaged-devices=interface-name:cni0;interface-name:flannel*\n"
+      register: nm_conf
+
+    - name: Reload NM config only (no connection restarts)
+      ansible.builtin.command:
+        cmd: nmcli general reload conf
+      when: nm_conf is changed
+      changed_when: true
+
+- name: Read etcd snapshot key from garage
+  ansible.builtin.command:
+    cmd: garage key info k3s-etcd --show-secret
+  delegate_to: "{{ garage_admin_node }}"
+  register: etcd_s3_key
+  check_mode: false
+  changed_when: false
+  no_log: true
+
+- name: Set etcd snapshot key facts
+  ansible.builtin.set_fact:
+    etcd_s3_access_key: "{{ (etcd_s3_key.stdout_lines | select('match', '^Key ID:') | first).split(':', 1)[1] | trim }}"
+    etcd_s3_secret_key: "{{ (etcd_s3_key.stdout_lines | select('match', '^Secret key:') | first).split(':', 1)[1] | trim }}"
+  no_log: true
+
+- name: k3s config dir
+  ansible.builtin.file:
+    path: /etc/rancher/k3s
+    state: directory
+    mode: '0755'
+
+- name: k3s config (contains token + S3 secret)
+  ansible.builtin.template:
+    src: k3s-config.yaml.j2
+    dest: /etc/rancher/k3s/config.yaml
+    mode: '0600'
+  notify: restart k3s
+
+- name: k3s install script pinned to the binary's tag
+  ansible.builtin.get_url:
+    url: "https://raw.githubusercontent.com/k3s-io/k3s/{{ k3s_version | urlencode }}/install.sh"
+    dest: /usr/local/bin/k3s-install.sh
+    mode: '0755'
+
+- name: Install k3s (script verifies binary sha256; start is ours)
+  ansible.builtin.command:
+    cmd: /usr/local/bin/k3s-install.sh
+    creates: /usr/local/bin/k3s
+  environment:
+    INSTALL_K3S_VERSION: "{{ k3s_version }}"
+    INSTALL_K3S_EXEC: server
+    INSTALL_K3S_SKIP_START: "true"
+    INSTALL_K3S_SKIP_SELINUX_RPM: "true"
+
+- name: k3s drop-in dir
+  ansible.builtin.file:
+    path: /etc/systemd/system/k3s.service.d
+    state: directory
+    mode: '0755'
+
+- name: Start k3s after tailscale and garage
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/k3s.service.d/10-tailscale.conf
+    mode: '0644'
+    content: |
+      [Unit]
+      After=tailscaled.service garage.service
+      Wants=tailscaled.service
+
+- name: Enable and start k3s
+  ansible.builtin.systemd_service:
+    name: k3s
+    state: started
+    enabled: true
+    daemon_reload: true
+
+- name: Flush k3s handlers
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for node Ready
+  ansible.builtin.command:
+    cmd: >-
+      k3s kubectl get node {{ inventory_hostname }}
+      -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+  register: node_ready
+  check_mode: false
+  until: node_ready.stdout == "True"
+  retries: 60
+  delay: 5
+  changed_when: false
+
+- name: Docker workloads must be unchanged
+  when: docker_legacy | bool
+  block:
+    - name: Docker health AFTER
+      ansible.builtin.script:
+        cmd: "docker_health.sh {{ docker_health_urls | join(' ') }}"
+      register: docker_health_post
+      check_mode: false
+      changed_when: false
+
+    - name: Compare docker health
+      ansible.builtin.assert:
+        that: docker_health_pre.stdout == docker_health_post.stdout
+        fail_msg: "Docker state CHANGED after k3s join.\nBEFORE:\n{{ docker_health_pre.stdout }}\nAFTER:\n{{ docker_health_post.stdout }}"
+        success_msg: Docker workloads identical before/after

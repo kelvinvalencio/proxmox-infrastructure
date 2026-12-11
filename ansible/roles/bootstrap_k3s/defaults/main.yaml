@@ -1,0 +1,31 @@
+---
+k3s_version: v1.37.3+k3s1
+k3s_cluster_name: k3s
+k3s_init_node: "{{ groups['k3s_cluster'] | last }}"
+k3s_domain: ""
+k3s_tls_sans: []
+k3s_label_prefix: "{{ k3s_cluster_name }}.example.com"
+k3s_etcd_snapshot_cron: "0 */6 * * *"
+k3s_etcd_snapshot_retention: 20
+k3s_kubelet_system_reserved_memory: "{{ '1536Mi' if docker_legacy | bool else '512Mi' }}"
+k3s_sysctls: |
+  net.ipv4.ip_forward = 1
+  net.bridge.bridge-nf-call-iptables = 1
+  net.bridge.bridge-nf-call-ip6tables = 1
+  fs.inotify.max_user_instances = 8192
+  fs.inotify.max_user_watches = 524288
+k3s_kubeconfig_dest: "{{ inventory_dir }}/kubeconfig-{{ k3s_cluster_name }}.yaml"
+
+garage_version: v2.6.0
+garage_sha256: c270bd65431ca32f0b0d5df23bab71e3b64a08517fdf9037968f146ed17c51c7
+garage_capacity: 30GB
+garage_admin_node: "{{ k3s_init_node }}"
+garage_buckets: [k3s-etcd]
+
+docker_legacy: false
+docker_health_urls: []
+
+k3s_token: ""
+garage_rpc_secret: ""
+garage_admin_token: ""
+garage_metrics_token: ""

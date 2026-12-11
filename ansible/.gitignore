@@ -3,3 +3,5 @@
 .vault_pass
 __pycache__/
 inventory/hosts.yaml
+kubeconfig-*.yaml
+inventory/group_vars/*/vault.yaml

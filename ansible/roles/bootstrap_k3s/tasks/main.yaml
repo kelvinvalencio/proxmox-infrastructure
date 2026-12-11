@@ -1,0 +1,31 @@
+---
+- name: Assert supported OS
+  ansible.builtin.assert:
+    that:
+      - ansible_distribution == "Rocky"
+      - ansible_distribution_major_version == "9"
+    fail_msg: "This role only supports Rocky Linux 9. Detected: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+  tags: [always]
+
+- name: Assert secrets are set
+  ansible.builtin.assert:
+    that: k3s_missing_secrets | length == 0
+    fail_msg: >-
+      Missing secrets: {{ k3s_missing_secrets | join(', ') }}. Copy group_vars/k3s_cluster/vault.yaml.example
+      to vault.yaml, fill in values (openssl rand -hex 32), then ansible-vault encrypt it.
+    quiet: true
+  vars:
+    k3s_missing_secrets: >-
+      {{ {'vault_k3s_token': k3s_token, 'vault_garage_rpc_secret': garage_rpc_secret,
+          'vault_garage_admin_token': garage_admin_token, 'vault_garage_metrics_token': garage_metrics_token}
+         | dict2items | selectattr('value', 'in', ['', 'CHANGE_ME']) | map(attribute='key') | list }}
+  tags: [always]
+
+- ansible.builtin.import_tasks: facts.yaml
+  tags: [always]
+- ansible.builtin.import_tasks: prep.yaml
+  tags: [prep]
+- ansible.builtin.import_tasks: garage.yaml
+  tags: [garage]
+- ansible.builtin.import_tasks: garage_cluster.yaml
+  tags: [garage]

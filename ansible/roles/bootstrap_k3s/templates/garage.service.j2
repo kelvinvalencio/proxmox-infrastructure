@@ -1,0 +1,24 @@
+[Unit]
+Description=Garage object store
+Documentation=https://garagehq.deuxfleurs.fr/
+After=network-online.target tailscaled.service
+Wants=network-online.target tailscaled.service
+
+[Service]
+User=garage
+Group=garage
+Environment=RUST_LOG=garage=info
+ExecStart=/usr/local/bin/garage -c /etc/garage.toml server
+Restart=always
+RestartSec=5
+LimitNOFILE=42000
+MemoryHigh=768M
+MemoryMax=1536M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/garage
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+---
+ansible_user: root
+docker_enabled: false
+
+k3s_cluster_name: k3s
+k3s_init_node: k3s-node-03
+k3s_domain: example.com
+k3s_tls_sans: [k8s.example.com]
+
+k3s_token: "{{ vault_k3s_token | default('') }}"
+garage_rpc_secret: "{{ vault_garage_rpc_secret | default('') }}"
+garage_admin_token: "{{ vault_garage_admin_token | default('') }}"
+garage_metrics_token: "{{ vault_garage_metrics_token | default('') }}"
